@@ -20,6 +20,31 @@ class Settings(BaseSettings):
     # CORS flexible (acepta strings, listas o comodines)
     CORS_ORIGINS: Union[List[str], str] = ["*"]
 
+    # --- BANCARD VPOS 2.0 (Switch Staging / Production) ---
+    BANCARD_ENV: str = "staging"  # "staging" | "production"
+    BANCARD_STAGING_PUBLIC_KEY: str = ""
+    BANCARD_STAGING_PRIVATE_KEY: str = ""
+    BANCARD_PROD_PUBLIC_KEY: str = ""
+    BANCARD_PROD_PRIVATE_KEY: str = ""
+    BANCARD_RETURN_URL: str = "https://sipar.app/bancard/return"
+    BANCARD_CANCEL_URL: str = "https://sipar.app/bancard/cancel"
+
+    @property
+    def BANCARD_IS_PROD(self) -> bool:
+        return self.BANCARD_ENV.strip().lower() == "production"
+
+    @property
+    def BANCARD_API_URL(self) -> str:
+        return "https://vpos.infonet.com.py" if self.BANCARD_IS_PROD else "https://vpos.infonet.com.py:8888"
+
+    @property
+    def BANCARD_PUBLIC_KEY(self) -> str:
+        return self.BANCARD_PROD_PUBLIC_KEY if self.BANCARD_IS_PROD else self.BANCARD_STAGING_PUBLIC_KEY
+
+    @property
+    def BANCARD_PRIVATE_KEY(self) -> str:
+        return self.BANCARD_PROD_PRIVATE_KEY if self.BANCARD_IS_PROD else self.BANCARD_STAGING_PRIVATE_KEY
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:

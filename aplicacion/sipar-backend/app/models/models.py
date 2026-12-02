@@ -235,3 +235,22 @@ class WalletTransfer(Base):
 
     sender = relationship("User", foreign_keys=[sender_id])
     receiver = relationship("User", foreign_keys=[receiver_id])
+    
+
+class BancardPayment(Base):
+    __tablename__ = "bancard_payments"
+    id = Column(Integer, primary_key=True, index=True)
+    shop_process_id = Column(Integer, unique=True, index=True, nullable=False)
+    process_id = Column(String(100), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount_pyg = Column(Float, nullable=False)
+    currency = Column(String(10), default="PYG")
+    status = Column(String(30), default="pending")  # pending, confirmed, rejected, rolled_back
+    response_code = Column(String(10), nullable=True)
+    response_description = Column(String(255), nullable=True)
+    ticket_number = Column(String(50), nullable=True)
+    authorization_number = Column(String(50), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    user = relationship("User")
