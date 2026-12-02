@@ -5,6 +5,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/api_client.dart';
 import '../../core/theme.dart';
+import '../../models/bancard_models.dart';
+import '../../services/bancard_service.dart';
+import 'bancard_checkout_view.dart';
+import 'widgets/bancard_widgets.dart';
 
 class WalletView extends StatefulWidget {
   const WalletView({super.key});
@@ -17,7 +21,9 @@ class _WalletViewState extends State<WalletView> {
   String _filter = 'all'; // 'all' | 'deposits' | 'charges'
   double _balancePyg = 0.0;
   bool _isLoading = true;
+  bool _isBancardBusy = false;
   List<Map<String, dynamic>> _items = [];
+  List<BancardCard> _cards = [];
 
   @override
   void initState() {
@@ -30,10 +36,12 @@ class _WalletViewState extends State<WalletView> {
     setState(() => _isLoading = true);
 
     try {
+      final cardsFuture = BancardService.getUserCards();
       final results = await Future.wait([
         ApiClient.dio.get('/api/v1/wallet/balance'),
         ApiClient.dio.get('/api/v1/transactions/me?limit=50'),
       ]);
+      final cards = await cardsFuture;
 
       final bal =
           (num.tryParse(results[0].data['balance_pyg']?.toString() ?? '0') ??
@@ -68,6 +76,7 @@ class _WalletViewState extends State<WalletView> {
         setState(() {
           _balancePyg = bal;
           _items = mapped;
+          _cards = cards;
           _isLoading = false;
         });
       }
@@ -91,17 +100,23 @@ class _WalletViewState extends State<WalletView> {
     return '${s.replaceAllMapped(reg, (m) => '.')} ₲';
   }
 
-  Future<void> _openTopUpDialog(bool isDark) async {
+  Future<void> _openTopUpDialog(
+    bool isDark, {
+    BancardCard? preselectedCard,
+  }) async {
+    if (_isBancardBusy) return;
     HapticFeedback.lightImpact();
+
     final ctrl = TextEditingController(text: '50000');
-    bool saving = false;
+    BancardCard? selectedCard = preselectedCard;
+    bool useQrOrOccasional = preselectedCard == null && _cards.isEmpty;
     String? errorMsg;
 
     final bgDialog = isDark ? const Color(0xFF161E2E) : Colors.white;
     final textPrim = isDark ? Colors.white : SiparColors.dark;
     final textSec = isDark ? const Color(0xFF94A3B8) : SiparColors.gray;
 
-    final added = await showDialog<double>(
+    final choice = await showDialog<({double amount, BancardCard? card})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -110,38 +125,111 @@ class _WalletViewState extends State<WalletView> {
             borderRadius: BorderRadius.circular(20),
           ),
           title: Text(
-            'Agregar fondos a tu Wallet',
+            'Recargar SIPAR Wallet',
             style: TextStyle(
               fontWeight: FontWeight.w800,
               fontSize: 16,
               color: textPrim,
             ),
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (errorMsg != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    errorMsg!,
-                    style: const TextStyle(
-                      color: SiparColors.red,
-                      fontSize: 12,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (errorMsg != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      errorMsg!,
+                      style: const TextStyle(
+                        color: SiparColors.red,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
+                TextField(
+                  controller: ctrl,
+                  keyboardType: TextInputType.number,
+                  style: TextStyle(color: textPrim),
+                  decoration: InputDecoration(
+                    labelText: 'Monto en Guaraníes (₲)',
+                    labelStyle: TextStyle(color: textSec),
+                    border: const OutlineInputBorder(),
+                  ),
                 ),
-              TextField(
-                controller: ctrl,
-                keyboardType: TextInputType.number,
-                style: TextStyle(color: textPrim),
-                decoration: InputDecoration(
-                  labelText: 'Monto en Guaraníes (₲)',
-                  labelStyle: TextStyle(color: textSec),
-                  border: const OutlineInputBorder(),
+                const SizedBox(height: 14),
+                Text(
+                  'Método de pago',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: textSec,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 8),
+                ..._cards.map((c) {
+                  final selected =
+                      !useQrOrOccasional && selectedCard?.cardId == c.cardId;
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      LucideIcons.creditCard,
+                      color: selected ? SiparColors.green : textSec,
+                      size: 20,
+                    ),
+                    title: Text(
+                      '${c.brand} •••• ${c.lastFour}',
+                      style: TextStyle(
+                        color: textPrim,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    trailing: Icon(
+                      selected
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      color: selected ? SiparColors.green : textSec,
+                      size: 20,
+                    ),
+                    onTap: () => setDialogState(() {
+                      selectedCard = c;
+                      useQrOrOccasional = false;
+                    }),
+                  );
+                }),
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    LucideIcons.qrCode,
+                    color: useQrOrOccasional ? SiparColors.green : textSec,
+                    size: 20,
+                  ),
+                  title: Text(
+                    'QR Bancard / Pago sin guardar tarjeta',
+                    style: TextStyle(
+                      color: textPrim,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  trailing: Icon(
+                    useQrOrOccasional
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off,
+                    color: useQrOrOccasional ? SiparColors.green : textSec,
+                    size: 20,
+                  ),
+                  onTap: () => setDialogState(() {
+                    selectedCard = null;
+                    useQrOrOccasional = true;
+                  }),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -156,67 +244,230 @@ class _WalletViewState extends State<WalletView> {
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              onPressed: saving
-                  ? null
-                  : () async {
-                      final val = double.tryParse(ctrl.text.trim()) ?? 0;
-                      if (val <= 0) {
-                        setDialogState(
-                          () => errorMsg = 'Ingresa un monto válido.',
-                        );
-                        return;
-                      }
-                      setDialogState(() => saving = true);
-                      try {
-                        final res = await ApiClient.dio.post(
-                          '/api/v1/wallet/topup',
-                          data: {'amount_pyg': val},
-                        );
-                        final newBal =
-                            (num.tryParse(
-                                      res.data['balance_pyg']?.toString() ??
-                                          '0',
-                                    ) ??
-                                    0)
-                                .toDouble();
-                        if (ctx.mounted) Navigator.pop(ctx, newBal);
-                      } on DioException catch (e) {
-                        setDialogState(() {
-                          saving = false;
-                          errorMsg =
-                              e.response?.data?['detail']?.toString() ??
-                              'Error al procesar recarga.';
-                        });
-                      }
-                    },
-              child: saving
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        color: Colors.white,
-                        strokeWidth: 2,
-                      ),
-                    )
-                  : const Text(
-                      'Confirmar Recarga',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
+              onPressed: () {
+                final val = double.tryParse(ctrl.text.trim()) ?? 0;
+                if (val <= 0) {
+                  setDialogState(() => errorMsg = 'Ingresa un monto válido.');
+                  return;
+                }
+                if (val > 10000000) {
+                  setDialogState(
+                    () => errorMsg = 'El monto máximo es 10.000.000 ₲.',
+                  );
+                  return;
+                }
+                Navigator.pop(ctx, (
+                  amount: val,
+                  card: useQrOrOccasional ? null : selectedCard,
+                ));
+              },
+              child: const Text(
+                'Continuar',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         ),
       ),
     );
+    ctrl.dispose();
 
-    if (added != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          backgroundColor: SiparColors.green,
-          behavior: SnackBarBehavior.floating,
-          content: Text('¡Fondos acreditados con éxito en tu Wallet!'),
+    if (choice == null || !mounted) return;
+    await _executeBancardPayment(choice.amount, choice.card, isDark);
+  }
+
+  Future<void> _executeBancardPayment(
+    double amount,
+    BancardCard? card,
+    bool isDark,
+  ) async {
+    setState(() => _isBancardBusy = true);
+    try {
+      BancardPaymentReceipt? receipt;
+
+      if (card != null) {
+        final result = await BancardService.chargeWithCard(
+          amountPyg: amount,
+          aliasToken: card.aliasToken,
+        );
+        if (result.session3ds != null && mounted) {
+          final done = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => BancardCheckoutView(
+                flowType: BancardFlowType.charge3ds,
+                processId: result.session3ds!.processId,
+                baseUrl: result.session3ds!.baseUrl,
+                title: 'Verificación de Seguridad',
+              ),
+            ),
+          );
+          if (done == true && result.session3ds!.shopProcessId != null) {
+            receipt = await BancardService.getConfirmation(
+              result.session3ds!.shopProcessId!,
+            );
+          }
+        } else {
+          receipt = result.receipt;
+        }
+      } else {
+        final session = await BancardService.createSingleBuy(amountPyg: amount);
+        if (!mounted) return;
+        final done = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => BancardCheckoutView(
+              flowType: BancardFlowType.singleBuy,
+              processId: session.processId,
+              baseUrl: session.baseUrl,
+              title: 'Pago Seguro Bancard',
+            ),
+          ),
+        );
+        if (done == true && session.shopProcessId != null) {
+          receipt = await BancardService.getConfirmation(
+            session.shopProcessId!,
+          );
+        }
+      }
+
+      if (receipt != null && mounted) {
+        await showBancardReceiptDialog(
+          context: context,
+          receipt: receipt,
+          isDark: isDark,
+        );
+        await _loadWalletAndTransactions();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: SiparColors.red,
+            behavior: SnackBarBehavior.floating,
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBancardBusy = false);
+    }
+  }
+
+  Future<void> _handleAddCard() async {
+    if (_isBancardBusy) return;
+    HapticFeedback.lightImpact();
+    setState(() => _isBancardBusy = true);
+    try {
+      final session = await BancardService.requestNewCard();
+      if (!mounted) return;
+      final ok = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => BancardCheckoutView(
+            flowType: BancardFlowType.newCard,
+            processId: session.processId,
+            baseUrl: session.baseUrl,
+            title: 'Registrar Tarjeta',
+          ),
         ),
       );
-      _loadWalletAndTransactions();
+      if (ok == true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: SiparColors.green,
+            behavior: SnackBarBehavior.floating,
+            content: Text('Tarjeta registrada. Actualizando listado...'),
+          ),
+        );
+        await _loadWalletAndTransactions();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: SiparColors.red,
+            behavior: SnackBarBehavior.floating,
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBancardBusy = false);
+    }
+  }
+
+  Future<void> _handleDeleteCard(BancardCard card, bool isDark) async {
+    if (_isBancardBusy) return;
+    HapticFeedback.lightImpact();
+
+    final bgDialog = isDark ? const Color(0xFF161E2E) : Colors.white;
+    final textPrim = isDark ? Colors.white : SiparColors.dark;
+    final textSec = isDark ? const Color(0xFF94A3B8) : SiparColors.gray;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: bgDialog,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          'Eliminar tarjeta',
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 16,
+            color: textPrim,
+          ),
+        ),
+        content: Text(
+          '¿Deseas desvincular ${card.brand} terminada en ${card.lastFour}?',
+          style: TextStyle(color: textSec, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text('Cancelar', style: TextStyle(color: textSec)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: SiparColors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Eliminar'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _isBancardBusy = true);
+    try {
+      await BancardService.deleteCard(card.aliasToken);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: SiparColors.green,
+            behavior: SnackBarBehavior.floating,
+            content: Text('Tarjeta eliminada correctamente.'),
+          ),
+        );
+      }
+      await _loadWalletAndTransactions();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: SiparColors.red,
+            behavior: SnackBarBehavior.floating,
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isBancardBusy = false);
     }
   }
 
@@ -359,6 +610,8 @@ class _WalletViewState extends State<WalletView> {
         ),
       ),
     );
+    emailCtrl.dispose();
+    amountCtrl.dispose();
 
     if (success == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -428,6 +681,7 @@ class _WalletViewState extends State<WalletView> {
         ],
       ),
     );
+    ctrl.dispose();
 
     if (sent == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -543,7 +797,7 @@ class _WalletViewState extends State<WalletView> {
             children: [
               Expanded(
                 child: GestureDetector(
-                  onTap: () => _openTopUpDialog(isDark),
+                  onTap: _isBancardBusy ? null : () => _openTopUpDialog(isDark),
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     decoration: BoxDecoration(
@@ -560,10 +814,23 @@ class _WalletViewState extends State<WalletView> {
                       ],
                     ),
                     child: Column(
-                      children: const [
-                        Icon(LucideIcons.plus, color: Colors.white, size: 20),
-                        SizedBox(height: 4),
-                        Text(
+                      children: [
+                        _isBancardBusy
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  color: Colors.white,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                LucideIcons.plus,
+                                color: Colors.white,
+                                size: 20,
+                              ),
+                        const SizedBox(height: 4),
+                        const Text(
                           'Agregar fondos',
                           style: TextStyle(
                             color: Colors.white,
@@ -617,6 +884,16 @@ class _WalletViewState extends State<WalletView> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 20),
+          SavedCardsSection(
+            cards: _cards,
+            isDark: isDark,
+            isBusy: _isBancardBusy,
+            onAddCard: _handleAddCard,
+            onDeleteCard: (card) => _handleDeleteCard(card, isDark),
+            onPayWithCard: (card) =>
+                _openTopUpDialog(isDark, preselectedCard: card),
           ),
           const SizedBox(height: 20),
           Container(

@@ -229,3 +229,208 @@ def rollback_single_buy(
             )
 
     return data
+
+# ==========================================
+# GESTIÓN DE TARJETAS Y PAGO CON TOKEN
+# ==========================================
+
+class CardNewRequest(BaseModel):
+    user_cell_phone: str = "0981000000"
+
+
+class ChargeCardRequest(BaseModel):
+    amount_pyg: float
+    alias_token: str
+    description: str = "Recarga Wallet SIPAR"
+    number_of_payments: int = 1
+
+
+class DeleteCardRequest(BaseModel):
+    alias_token: str
+
+
+# 5. INICIAR CATASTRO DE TARJETA (cards/new)
+@router.post("/cards/new")
+def request_new_card(
+    payload: CardNewRequest,
+    current_user: models.User = Depends(deps.get_current_active_user),
+):
+    card_id = int(time.time() * 1000) % 2147483647
+    user_id = current_user.id
+    token = _md5(f"{settings.BANCARD_PRIVATE_KEY}{card_id}{user_id}request_new_card")
+
+    body = {
+        "public_key": settings.BANCARD_PUBLIC_KEY,
+        "operation": {
+            "token": token,
+            "card_id": card_id,
+            "user_id": user_id,
+            "user_cell_phone": payload.user_cell_phone,
+            "user_mail": current_user.email,
+            "return_url": settings.BANCARD_RETURN_URL,
+        },
+    }
+
+    res = requests.post(
+        f"{settings.BANCARD_API_URL}/vpos/api/0.3/cards/new",
+        json=body,
+        timeout=20,
+    )
+    data = res.json()
+    if res.status_code != 200 or data.get("status") != "success":
+        raise HTTPException(status_code=400, detail=data.get("messages", "Error al iniciar registro de tarjeta"))
+
+    return {
+        "status": "success",
+        "process_id": data["process_id"],
+        "bancard_base_url": settings.BANCARD_API_URL,
+    }
+
+
+# 6. LISTAR TARJETAS CATASTRADAS DEL USUARIO (users_cards)
+@router.get("/cards")
+def get_user_cards(
+    current_user: models.User = Depends(deps.get_current_active_user),
+):
+    user_id = current_user.id
+    token = _md5(f"{settings.BANCARD_PRIVATE_KEY}{user_id}request_user_cards")
+
+    body = {
+        "public_key": settings.BANCARD_PUBLIC_KEY,
+        "operation": {
+            "token": token,
+            "extra_response_attributes": ["cards.bancard_proccesed"],
+        },
+    }
+
+    res = requests.post(
+        f"{settings.BANCARD_API_URL}/vpos/api/0.3/users/{user_id}/cards",
+        json=body,
+        timeout=20,
+    )
+    data = res.json()
+    if res.status_code != 200 or data.get("status") != "success":
+        return {"status": "success", "cards": []}
+
+    return {"status": "success", "cards": data.get("cards", [])}
+
+
+# 7. PAGAR CON TARJETA GUARDADA (charge + soporte 3DS)
+@router.post("/charge")
+def charge_with_token(
+    payload: ChargeCardRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(deps.get_current_active_user),
+):
+    if payload.amount_pyg <= 0 or payload.amount_pyg > 10000000:
+        raise HTTPException(status_code=400, detail="Monto inválido (máx. 10.000.000 ₲).")
+
+    shop_process_id = int(time.time() * 1000) % 2147483647
+    amount_str = _format_amount(payload.amount_pyg)
+    currency = "PYG"
+    token = _md5(
+        f"{settings.BANCARD_PRIVATE_KEY}{shop_process_id}charge{amount_str}{currency}{payload.alias_token}"
+    )
+
+    body = {
+        "public_key": settings.BANCARD_PUBLIC_KEY,
+        "operation": {
+            "token": token,
+            "shop_process_id": shop_process_id,
+            "amount": amount_str,
+            "number_of_payments": payload.number_of_payments,
+            "currency": currency,
+            "additional_data": "",
+            "description": payload.description[:20],
+            "return_url": settings.BANCARD_RETURN_URL,
+            "alias_token": payload.alias_token,
+            "extra_response_attributes": ["confirmation.process_id"],
+        },
+    }
+
+    payment = models.BancardPayment(
+        shop_process_id=shop_process_id,
+        user_id=current_user.id,
+        amount_pyg=payload.amount_pyg,
+        currency=currency,
+        status="pending",
+    )
+    db.add(payment)
+    db.commit()
+
+    res = requests.post(
+        f"{settings.BANCARD_API_URL}/vpos/api/0.3/charge",
+        json=body,
+        timeout=25,
+    )
+    data = res.json()
+    op = data.get("operation") or data.get("confirmation") or {}
+
+    # Caso 3DS: Bancard devuelve process_id para levantar el iframe de verificación
+    if op.get("process_id"):
+        payment.process_id = op["process_id"]
+        db.commit()
+        return {
+            "status": "requires_3ds",
+            "shop_process_id": shop_process_id,
+            "process_id": op["process_id"],
+            "bancard_base_url": settings.BANCARD_API_URL,
+        }
+
+    # Caso cobro directo sin 3DS
+    if op.get("response") == "S" and str(op.get("response_code")) == "00":
+        payment.status = "confirmed"
+        payment.response_code = "00"
+        payment.response_description = op.get("response_description", "Transacción aprobada.")
+        payment.ticket_number = str(op.get("ticket_number") or "")
+        payment.authorization_number = str(op.get("authorization_number") or "")
+        wallet = get_or_create_wallet(db, current_user.id)
+        wallet.balance_pyg += float(payload.amount_pyg)
+        db.commit()
+        log_security_event(
+            db, "WALLET_BANCARD_CHARGE", current_user.email,
+            f"shop_process_id:{shop_process_id}", get_client_ip(request),
+            "SUCCESS", f"Recarga con tarjeta guardada por {int(payload.amount_pyg):,} ₲", current_user.id,
+        )
+        return {
+            "status": "approved",
+            "shop_process_id": shop_process_id,
+            "amount": payload.amount_pyg,
+            "response_description": payment.response_description,
+        }
+
+    payment.status = "rejected"
+    payment.response_code = str(op.get("response_code") or "")
+    payment.response_description = op.get("response_description", "Pago rechazado.")
+    db.commit()
+    raise HTTPException(status_code=400, detail=payment.response_description)
+
+
+# 8. ELIMINAR TARJETA CATASTRADA (delete)
+@router.delete("/cards")
+def delete_user_card(
+    payload: DeleteCardRequest,
+    current_user: models.User = Depends(deps.get_current_active_user),
+):
+    user_id = current_user.id
+    token = _md5(f"{settings.BANCARD_PRIVATE_KEY}delete_card{user_id}{payload.alias_token}")
+
+    body = {
+        "public_key": settings.BANCARD_PUBLIC_KEY,
+        "operation": {
+            "token": token,
+            "alias_token": payload.alias_token,
+        },
+    }
+
+    res = requests.delete(
+        f"{settings.BANCARD_API_URL}/vpos/api/0.3/users/{user_id}/cards",
+        json=body,
+        timeout=20,
+    )
+    data = res.json()
+    if res.status_code != 200 or data.get("status") != "success":
+        raise HTTPException(status_code=400, detail=data.get("messages", "No se pudo eliminar la tarjeta"))
+
+    return {"status": "success"}
