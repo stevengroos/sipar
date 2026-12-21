@@ -3,3 +3,5 @@ node_modules/
 .env
 __pycache__/
 dist/
+aplicacion/sipar-backend/simulador.py
+aplicacion/sipar-backend/ocpp_bridge.py
